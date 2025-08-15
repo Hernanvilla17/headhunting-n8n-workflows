@@ -1,0 +1,374 @@
+[
+  {
+    "name": "WF-01 Candidate Intake & Enrichment (Airtable + OpenAI)",
+    "active": false,
+    "nodes": [
+      {
+        "parameters": {
+          "triggerTimes": {
+            "item": [
+              {
+                "mode": "everyHour"
+              }
+            ]
+          }
+        },
+        "id": "Cron_Intake",
+        "name": "Every hour",
+        "type": "n8n-nodes-base.cron",
+        "typeVersion": 1,
+        "position": [-800, 200]
+      },
+      {
+        "parameters": {
+          "operation": "list",
+          "application": "",
+          "table": "={{$env.AIRTABLE_TABLE_CANDIDATES}}",
+          "base": "={{$env.AIRTABLE_BASE_ID}}",
+          "returnAll": true,
+          "additionalOptions": {
+            "filterByFormula": "AND({AI Summary} = '', {Email} != '')"
+          }
+        },
+        "name": "Find Candidates w/o AI",
+        "type": "n8n-nodes-base.airtable",
+        "typeVersion": 3,
+        "position": [-560, 200],
+        "credentials": {
+          "airtableApi": {
+            "id": "airtable-cred-id",
+            "name": "Airtable API"
+          }
+        },
+        "id": "Airtable_List_Cands"
+      },
+      {
+        "parameters": {
+          "functionCode": "const out = [];\nfor (const item of items) {\n  const jobId = item.json['Job'];\n  if (!jobId) continue;\n  out.push({json: {candidate: item.json, jobId}});\n}\nreturn out;"
+        },
+        "name": "Prep Job Lookup",
+        "type": "n8n-nodes-base.function",
+        "typeVersion": 2,
+        "position": [-340, 200],
+        "id": "Fn_PrepJob"
+      },
+      {
+        "parameters": {
+          "operation": "list",
+          "application": "",
+          "table": "={{$env.AIRTABLE_TABLE_JOBS}}",
+          "base": "={{$env.AIRTABLE_BASE_ID}}",
+          "additionalOptions": {
+            "filterByFormula": "RECORD_ID() = '{{ $json.jobId[0] }}'"
+          }
+        },
+        "name": "Get JD",
+        "type": "n8n-nodes-base.airtable",
+        "typeVersion": 3,
+        "position": [-140, 200],
+        "credentials": {
+          "airtableApi": {
+            "id": "airtable-cred-id",
+            "name": "Airtable API"
+          }
+        },
+        "id": "Airtable_Get_JD"
+      },
+      {
+        "parameters": {
+          "resource": "chat",
+          "mode": "assistant",
+          "model": "gpt-4o-mini",
+          "messages": {
+            "message": [
+              {
+                "role": "system",
+                "content": "Eres un headhunter senior. Resume el perfil del candidato y extrae ganchos (logros, sector, tech, ubicación) relevantes contra la JD."
+              },
+              {
+                "role": "user",
+                "content": "Perfil del candidato:\\nName: {{$json.candidate.Name}}\\nEmail: {{$json.candidate.Email}}\\nRole: {{$json.candidate['Current Role']}} en {{$json.candidate.Company}}\\nAchievements: {{$json.candidate.Achievements}}\\nSectors: {{$json.candidate.Sectors}}\\nLinkedIn: {{$json.candidate['LinkedIn URL']}}\\n\\nJob Description:\\n{{$json.data[0].fields['JD Full']}}\\nCulture & Benefits:\\n{{$json.data[0].fields['Culture & Benefits']}}"
+              }
+            ]
+          }
+        },
+        "name": "OpenAI — Enrichment",
+        "type": "n8n-nodes-base.openAi",
+        "typeVersion": 4,
+        "position": [60, 200],
+        "credentials": {
+          "openAiApi": {
+            "id": "openai-cred-id",
+            "name": "OpenAI API"
+          }
+        },
+        "id": "OpenAI_Enrich"
+      },
+      {
+        "parameters": {
+          "operation": "update",
+          "application": "",
+          "table": "={{$env.AIRTABLE_TABLE_CANDIDATES}}",
+          "base": "={{$env.AIRTABLE_BASE_ID}}",
+          "id": "={{$json.candidate.id}}",
+          "additionalFields": {
+            "fields": {
+              "AI Summary": "={{$json.choices[0].message.content}}",
+              "AI Hooks": "={{$json.choices[0].message.content}}",
+              "Attempt Count": 0,
+              "Status": "POTENCIAL",
+              "Next Attempt At": "={{$now}}"
+            }
+          }
+        },
+        "name": "Update Candidate",
+        "type": "n8n-nodes-base.airtable",
+        "typeVersion": 3,
+        "position": [260, 200],
+        "credentials": {
+          "airtableApi": {
+            "id": "airtable-cred-id",
+            "name": "Airtable API"
+          }
+        },
+        "id": "Airtable_Update_Cand"
+      }
+    ],
+    "connections": {
+      "Find Candidates w/o AI": { "main": [ [ { "node": "Prep Job Lookup", "type": "main", "index": 0 } ] ] },
+      "Every hour": { "main": [ [ { "node": "Find Candidates w/o AI", "type": "main", "index": 0 } ] ] },
+      "Prep Job Lookup": { "main": [ [ { "node": "Get JD", "type": "main", "index": 0 } ] ] },
+      "Get JD": { "main": [ [ { "node": "OpenAI — Enrichment", "type": "main", "index": 0 } ] ] },
+      "OpenAI — Enrichment": { "main": [ [ { "node": "Update Candidate", "type": "main", "index": 0 } ] ] }
+    }
+  },
+  {
+    "name": "WF-02 Outreach Sequencer (Airtable + OpenAI + SMTP)",
+    "active": false,
+    "nodes": [
+      {
+        "parameters": {
+          "triggerTimes": { "item": [ { "mode": "everyHour" } ] }
+        },
+        "name": "Every hour",
+        "type": "n8n-nodes-base.cron",
+        "typeVersion": 1,
+        "position": [-920, 220],
+        "id": "Cron_Send"
+      },
+      {
+        "parameters": {
+          "operation": "list",
+          "application": "",
+          "table": "={{$env.AIRTABLE_TABLE_CANDIDATES}}",
+          "base": "={{$env.AIRTABLE_BASE_ID}}",
+          "returnAll": true,
+          "additionalOptions": {
+            "filterByFormula": "AND({Next Attempt At} <= NOW(), {Status} != 'DESCARTADO', {Email} != '')"
+          }
+        },
+        "name": "Find Due Candidates",
+        "type": "n8n-nodes-base.airtable",
+        "typeVersion": 3,
+        "position": [-680, 220],
+        "credentials": {
+          "airtableApi": { "id": "airtable-cred-id", "name": "Airtable API" }
+        },
+        "id": "Airtable_List_Due"
+      },
+      {
+        "parameters": {
+          "batchSize": 1,
+          "options": {}
+        },
+        "name": "SplitInBatches",
+        "type": "n8n-nodes-base.splitInBatches",
+        "typeVersion": 2,
+        "position": [-480, 220],
+        "id": "Batches"
+      },
+      {
+        "parameters": {
+          "functionCode": "const c = item.json;\nconst attempt = Number(c['Attempt Count'] || 0);\n// Intervalos entre envíos (días): después de mandar este intento\nconst intervals = [3,3,4,5];\nconst prompts = [\n  'Prompt 1 – Presentación directa',\n  'Prompt 2 – Expansión',\n  'Prompt 3 – Cultura y beneficios',\n  'Prompt 4 – Enfoque personal',\n  'Prompt 5 – Última llamada'\n];\nif (attempt >= 5) {\n  return [{json: {candidate: c, stop:true}}];\n}\nconst nextIntervalDays = intervals[attempt] || null;\nreturn [{json:{candidate: c, attempt, promptName: prompts[attempt], nextIntervalDays}}];"
+        },
+        "name": "Choose Prompt & Interval",
+        "type": "n8n-nodes-base.function",
+        "typeVersion": 2,
+        "position": [-300, 220],
+        "id": "Fn_Prompt"
+      },
+      {
+        "parameters": {
+          "conditions": { "boolean": [ { "value1": "={{$json.stop}}", "value2": true } ] }
+        },
+        "name": "If Stop?",
+        "type": "n8n-nodes-base.if",
+        "typeVersion": 2,
+        "position": [-120, 220],
+        "id": "If_Stop"
+      },
+      {
+        "parameters": {
+          "operation": "update",
+          "application": "",
+          "table": "={{$env.AIRTABLE_TABLE_CANDIDATES}}",
+          "base": "={{$env.AIRTABLE_BASE_ID}}",
+          "id": "={{$json.candidate.id}}",
+          "additionalFields": {
+            "fields": { "Status": "DESCARTADO" }
+          }
+        },
+        "name": "Discard Candidate",
+        "type": "n8n-nodes-base.airtable",
+        "typeVersion": 3,
+        "position": [60, 100],
+        "credentials": {
+          "airtableApi": { "id": "airtable-cred-id", "name": "Airtable API" }
+        },
+        "id": "Airtable_Discard"
+      },
+      {
+        "parameters": {
+          "operation": "list",
+          "application": "",
+          "table": "={{$env.AIRTABLE_TABLE_JOBS}}",
+          "base": "={{$env.AIRTABLE_BASE_ID}}",
+          "additionalOptions": {
+            "filterByFormula": "RECORD_ID() = '{{ $json.candidate.Job[0] }}'"
+          }
+        },
+        "name": "Get JD for Email",
+        "type": "n8n-nodes-base.airtable",
+        "typeVersion": 3,
+        "position": [60, 340],
+        "credentials": {
+          "airtableApi": { "id": "airtable-cred-id", "name": "Airtable API" }
+        },
+        "id": "Airtable_GetJD_ForEmail"
+      },
+      {
+        "parameters": {
+          "resource": "chat",
+          "mode": "assistant",
+          "model": "gpt-4o-mini",
+          "messages": {
+            "message": [
+              {
+                "role": "system",
+                "content": "Actúa como headhunter de élite. Redacta un email breve, profesional y muy atractivo acorde al intento de la secuencia indicado."
+              },
+              {
+                "role": "user",
+                "content": "Intento: {{$json.promptName}}\\n\\nDatos del candidato:\\nNombre: {{$json.candidate.Name}}\\nRol actual: {{$json.candidate['Current Role']}} en {{$json.candidate.Company}} ({{$json.candidate.Location}})\\nLogros: {{$json.candidate.Achievements}}\\nHooks: {{$json.candidate['AI Hooks']}}\\nLinkedIn: {{$json.candidate['LinkedIn URL']}}\\n\\nOferta:\\n{{$json.data[0].fields['JD Full']}}\\nCultura y beneficios:\\n{{$json.data[0].fields['Culture & Benefits']}}\\n\\nRequisitos del mensaje según el intento:\\n1) Presentación directa: 4-5 líneas; personaliza con rol actual e hito; invita a call.\n2) Expansión: 5-6 líneas; profundiza en empresa/proyecto; pregunta clara.\n3) Cultura y beneficios: 5-6 líneas; conecta motivaciones; cierra invitando a hablar.\n4) Enfoque personal: 4-5 líneas; referencia específica del perfil; pregunta directa.\n5) Última llamada: 2-3 líneas; breve, respetuoso; opción sí/no.\n\\nDevuélveme JSON con: subject, body."
+              }
+            ]
+          },
+          "responseFormatting": "json",
+          "additionalFields": { "temperature": 0.7 }
+        },
+        "name": "OpenAI — Generate Email",
+        "type": "n8n-nodes-base.openAi",
+        "typeVersion": 4,
+        "position": [260, 340],
+        "credentials": {
+          "openAiApi": { "id": "openai-cred-id", "name": "OpenAI API" }
+        },
+        "id": "OpenAI_Email"
+      },
+      {
+        "parameters": {
+          "fromEmail": "recruiter@yourdomain.com",
+          "toEmail": "={{$json.candidate.Email}}",
+          "subject": "={{$json.subject || 'Oportunidad – '+ $json.candidate['Current Role']}}",
+          "text": "={{$json.body}}"
+        },
+        "name": "Send via IONOS SMTP",
+        "type": "n8n-nodes-base.emailSend",
+        "typeVersion": 2,
+        "position": [460, 340],
+        "credentials": {
+          "smtp": { "id": "smtp-ionos-cred-id", "name": "IONOS SMTP" }
+        },
+        "id": "Email_Send"
+      },
+      {
+        "parameters": {
+          "operation": "create",
+          "application": "",
+          "table": "={{$env.AIRTABLE_TABLE_INTERACTIONS}}",
+          "base": "={{$env.AIRTABLE_BASE_ID}}",
+          "additionalFields": {
+            "fields": {
+              "Candidate": "= [\"{{$json.candidate.id}}\"]",
+              "Attempt No.": "={{$json.candidate['Attempt Count'] + 1}}",
+              "Channel": "Email",
+              "Subject": "={{$json.subject}}",
+              "Body": "={{$json.body}}",
+              "Sent At": "={{$now}}"
+            }
+          }
+        },
+        "name": "Log Interaction",
+        "type": "n8n-nodes-base.airtable",
+        "typeVersion": 3,
+        "position": [660, 340],
+        "credentials": {
+          "airtableApi": { "id": "airtable-cred-id", "name": "Airtable API" }
+        },
+        "id": "Airtable_Log"
+      },
+      {
+        "parameters": {
+          "functionCode": "const c = $json.candidate;\nconst attempt = Number(c['Attempt Count'] || 0) + 1;\nconst intervals = [3,3,4,5];\nlet nextAt = null;\nif (attempt < 5) {\n  const days = intervals[attempt-1] || 3;\n  nextAt = new Date(Date.now() + days*24*60*60*1000).toISOString();\n}\nreturn [{json:{candidateId: c.id, attempt, nextAt}}];"
+        },
+        "name": "Calc Next Attempt",
+        "type": "n8n-nodes-base.function",
+        "typeVersion": 2,
+        "position": [860, 340],
+        "id": "Fn_CalcNext"
+      },
+      {
+        "parameters": {
+          "operation": "update",
+          "application": "",
+          "table": "={{$env.AIRTABLE_TABLE_CANDIDATES}}",
+          "base": "={{$env.AIRTABLE_BASE_ID}}",
+          "id": "={{$json.candidateId}}",
+          "additionalFields": {
+            "fields": {
+              "Attempt Count": "={{$json.attempt}}",
+              "Last Contact At": "={{$now}}",
+              "Next Attempt At": "={{$json.nextAt}}",
+              "Status": "CONTACTADO"
+            }
+          }
+        },
+        "name": "Update Candidate Status",
+        "type": "n8n-nodes-base.airtable",
+        "typeVersion": 3,
+        "position": [1060, 340],
+        "credentials": {
+          "airtableApi": { "id": "airtable-cred-id", "name": "Airtable API" }
+        },
+        "id": "Airtable_Update_AfterSend"
+      }
+    ],
+    "connections": {
+      "Every hour": { "main": [ [ { "node": "Find Due Candidates", "type": "main", "index": 0 } ] ] },
+      "Find Due Candidates": { "main": [ [ { "node": "SplitInBatches", "type": "main", "index": 0 } ] ] },
+      "SplitInBatches": { "main": [ [ { "node": "Choose Prompt & Interval", "type": "main", "index": 0 } ] ] },
+      "Choose Prompt & Interval": { "main": [ [ { "node": "If Stop?", "type": "main", "index": 0 } ] ] },
+      "If Stop?": {
+        "main": [
+          [ { "node": "Discard Candidate", "type": "main", "index": 0 } ],
+          [ { "node": "Get JD for Email", "type": "main", "index": 0 } ]
+        ]
+      },
+      "Get JD for Email": { "main": [ [ { "node": "OpenAI — Generate Email", "type": "main", "index": 0 } ] ] },
+      "OpenAI — Generate Email": { "main": [ [ { "node": "Send via IONOS SMTP", "type": "main", "index": 0 } ] ] },
+      "Send via IONOS SMTP": { "main": [ [ { "node": "Log Interaction", "type": "main", "index": 0 } ] ] },
+      "Log Interaction": { "main": [ [ { "node": "Calc Next Attempt", "type": "main", "index": 0 } ] ] },
+      "Calc Next Attempt": { "main": [ [ { "node": "Update Candidate Status", "type": "main", "index": 0 } ] ] }
+    }
+  }
+]
